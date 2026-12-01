@@ -328,6 +328,20 @@ func (s *Server) nearCapHeld(c candidate, now time.Time) *capHold {
 	return &capHold{cap: h.Cap, used: h.Used, back: h.Back, turn: turn + ahead, ahead: ahead}
 }
 
+// letInAlone says a turn held short of its cap goes on though nearCapHeld
+// holds it: the account is the only one that serves the request, and the
+// reading it is held by is still under its cap. nearCapHeld holds an
+// account by what a turn there is taken to spend (turn) and what turns
+// come back no reading has yet may (ahead) — guesses both. With nothing
+// else to serve the request, holding the account till its window renews
+// on those guesses leaves the request nowhere to go, while the vendor's
+// own limit still answers the turn: past it, the client is told the
+// vendor's 429 once, as any turn past it is. A turn a reading puts at or
+// past its cap is held as it was (turn is zero then).
+func letInAlone(h *capHold, alone bool) bool {
+	return h != nil && alone && h.turn > 0 && h.used < float64(h.cap)
+}
+
 // phaseQueue is the phase of a request that waits, before any try is begun,
 // for the turn of an account near its usage cap: its route says it too
 // (Route.Phase), so the Routing page says queued, not routing.

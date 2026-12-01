@@ -4481,11 +4481,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// it together. One step with the far turns' check and count
 			s.nearCap.check.Lock()
 			h := s.nearCapHeld(c, time.Now())
-			if h == nil {
+			letIn := letInAlone(h, i == len(cands)-1)
+			if h == nil || letIn {
 				onWay = s.lanes.plan(c.who())
 			}
 			s.nearCap.check.Unlock()
-			if h != nil {
+			if h != nil && !letIn {
 				nearDone()
 				nearDone = nil
 				c.capped = h
