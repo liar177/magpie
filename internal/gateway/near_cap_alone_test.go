@@ -2,6 +2,10 @@ package gateway
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +65,90 @@ func TestNearCapAloneTakesTheTurnShortOfItsCap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	provider.ReadUsageNow(ctx, "codex", "me@example.com")
+	code, body := resetPost(t, srv)
+	if code != 200 {
+		t.Fatalf("second: %d %s; want it let in, short of its cap and the only one that serves it", code, body)
+	}
+}
+
+// unreadUsage is a ChatGPT backend whose usage can't be read: its turns
+// answer as the Codex app's do, its /wham/usage never answers, so nothing
+// counts the turns come back as read.
+type unreadUsage struct {
+	mu    sync.Mutex
+	tried []string
+	open  chan struct{}
+	stop  chan struct{}
+}
+
+func newUnreadUsage(t *testing.T) *unreadUsage {
+	t.Helper()
+	b := &unreadUsage{open: make(chan struct{}), stop: make(chan struct{})}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/backend-api/codex/responses":
+			io.ReadAll(r.Body)
+			b.mu.Lock()
+			b.tried = append(b.tried, r.Header.Get("chatgpt-account-id"))
+			b.mu.Unlock()
+			select {
+			case <-b.open:
+			case <-r.Context().Done():
+				return
+			}
+			io.WriteString(w, sse(
+				`data: {"type":"response.created","response":{"id":"r1","model":"gpt-5.5"}}`,
+				`data: {"type":"response.output_text.delta","delta":"pong"}`,
+				`data: {"type":"response.completed","response":{"id":"r1","usage":{"input_tokens":7,"output_tokens":1}}}`))
+		case "/backend-api/wham/usage":
+			select {
+			case <-b.stop:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(500)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(up.Close)
+	t.Cleanup(func() {
+		select {
+		case <-b.open:
+		default:
+			close(b.open)
+		}
+		close(b.stop)
+	})
+	was := provider.CodexBase
+	provider.CodexBase = up.URL + "/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = was })
+	return b
+}
+
+func (b *unreadUsage) sent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.tried)
+}
+
+// The account a point under its cap, the only one that serves the model,
+// and its usage unreadable: nothing counts the turns come back as read, so
+// the hold stands until the window renews. It goes instead — the reading
+// still under the cap — rather than be unusable for hours.
+func TestNearCapAloneWhenItsUsageCantBeRead(t *testing.T) {
+	codexSignedIn(t)
+	b := newUnreadUsage(t)
+	capUsage(t, map[string]float64{"me@example.com": 88})
+	if err := provider.SetAccountCap("codex", "me@example.com", 90); err != nil {
+		t.Fatal(err)
+	}
+	srv := New()
+	first := postAtOnce(t, srv, 1)
+	waitFor(t, "the first turn sent", func() bool { return b.sent() == 1 })
+	close(b.open)
+	if r := <-first; r.code != 200 {
+		t.Fatalf("first: %d %s", r.code, r.body)
+	}
 	code, body := resetPost(t, srv)
 	if code != 200 {
 		t.Fatalf("second: %d %s; want it let in, short of its cap and the only one that serves it", code, body)
