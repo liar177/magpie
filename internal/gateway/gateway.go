@@ -4553,6 +4553,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				}
 				s.nearCap.check.Unlock()
 			}
+			if h != nil && letInAlone(h, i == len(cands)-1) {
+				// held short of its cap by what a turn there is taken to
+				// spend, and the only one that serves the request: the
+				// turn goes, rather than the window be held till it renews
+				// on that estimate, the vendor's own limit the last word
+				if onWay == nil {
+					onWay = s.lanes.plan(c.who())
+				}
+				h = nil
+			}
 			if h != nil {
 				if nearDone != nil {
 					nearDone()
