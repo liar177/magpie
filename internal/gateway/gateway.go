@@ -3465,8 +3465,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		conv := conversationID(r.Header, body)
 		sealedLead = leadProvider(scope, parent)
 		sealers = []string{sealedLead, leadProvider(scope, affinityID(r.Header, body))}
+		// takes is whether q can open the seal and take the turn: one at
+		// its usage cap can open it but serves nothing, so a seal only it
+		// could read is left out as one no account can read, rather than
+		// the turn being refused for a cap while a fallback that can serve
+		// it is left out of the candidates (a Codex account at its cap and
+		// the fallback an API provider, which can't open the seal)
+		takes := func(q provider.Provider, m string) bool {
+			return s.sealedReader(q, m, sealers) && capHeld(q, q, m, time.Now()) == nil
+		}
 		readable := func() bool {
-			return isGroup && slices.ContainsFunc(ms, func(m provider.Member) bool { return s.sealedReader(m.Provider, m.Model, sealers) }) || !isGroup && s.sealedReader(p, model, sealers)
+			if isGroup {
+				return slices.ContainsFunc(ms, func(m provider.Member) bool { return takes(m.Provider, m.Model) })
+			}
+			return takes(p, model)
 		}
 		if !readable() {
 			// affinity let the lead go (a day since, a restart, its reply
